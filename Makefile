@@ -30,6 +30,7 @@ MONOREPO_VERSION ?= 1.0.0-SNAPSHOT
 JAVA_VERSION ?= 17
 LOMBOK_VERSION ?= 1.18.42
 ADDITIONAL_BRANCHES ?=
+BASE_REPO_URL ?=
 
 # Main branch is always first (hardcoded)
 MAIN_BRANCH := main
@@ -79,6 +80,16 @@ check-init:
 clone: check-init
 	@echo "==> Cloning repos and moving to subdirectories"
 	mkdir -p "$(TMP_DIR)"
+
+	if [[ -n "$(BASE_REPO_URL)" ]]; then
+	  for branch in $(BRANCHES); do
+	    if ! git ls-remote --exit-code --heads "$(BASE_REPO_URL)" "refs/heads/$$branch" >/dev/null; then
+	      echo "[ERROR] Branch $$branch not found in base repository $(BASE_REPO_URL)" >&2
+	      echo "Please ensure the base repository has the required branches: $(BRANCHES)" >&2
+	      exit 1
+	    fi
+	  done
+	fi
 
 	while IFS='|' read -r url subdir || [[ -n "$$url" ]]; do
 	  [[ -z "$$url" || "$$url" == \#* ]] && continue
@@ -134,11 +145,15 @@ merge: check-init
 	  echo "==> Processing branch: $$branch"
 
 	  if [ "$$first_branch" = true ]; then
-	    # For first branch (usually main), create fresh monorepo
+	    # For first branch (main), create fresh monorepo or clone the base repository
 	    rm -rf "$(MONOREPO_DIR)"
-	    git init -b "$$branch" "$(MONOREPO_DIR)"
+	    if [[ -n "$(BASE_REPO_URL)" ]]; then
+	      git clone "$(BASE_REPO_URL)" "$(MONOREPO_DIR)"
+	    else
+	      git init -b "$$branch" "$(MONOREPO_DIR)"
+	    fi
 	    first_branch=false
-	  else
+	  elif [[ -z "$(BASE_REPO_URL)" ]]; then
 	    # For subsequent branches, create orphan branch
 	    (
 	      cd "$(MONOREPO_DIR)"
@@ -149,7 +164,11 @@ merge: check-init
 
 	  (
 	    cd "$(MONOREPO_DIR)"
-	    git commit --allow-empty -m "Initial monorepo commit ($$branch)"
+	    if [[ -n "$(BASE_REPO_URL)" ]]; then
+	      git checkout -B "$$branch" "origin/$$branch"
+	    else
+	      git commit --allow-empty -m "Initial monorepo commit ($$branch)"
+	    fi
 
 	    echo "==> Merging rewritten histories for $$branch"
 
@@ -162,6 +181,12 @@ merge: check-init
 	      if [[ ! -d "$$bare" ]]; then
 	        echo "[WARN] Skipping $$repo ($$branch) - not found in $(TMP_DIR)" >&2
 	        continue
+	      fi
+
+	      if [[ -e "$$subdir" ]]; then
+	        echo "[ERROR] /$$subdir already exists in $$branch, cannot merge $$repo into it" >&2
+	        echo "Please choose another subdirectory for $$repo in $(REPOS_FILE)" >&2
+	        exit 1
 	      fi
 
 	      remote_name="$${subdir}-$${branch_safe}"
@@ -221,7 +246,9 @@ add-licence:
 	for doc_file in "$${doc_files[@]}"; do
 	  src="$$licence_dir/$$doc_file"
 	  dst="$(MONOREPO_DIR)/$$doc_file"
-	  if [[ -f "$$src" ]]; then
+	  if [[ -e "$$dst" ]]; then
+	    echo "[INFO] Keeping existing $$doc_file in monorepo root"
+	  elif [[ -f "$$src" ]]; then
 	    cp "$$src" "$$dst"
 	    echo "[INFO] Copied $$doc_file to monorepo root"
 	  else
@@ -239,6 +266,9 @@ add-licence:
 	  [[ "$$module_name" == ".git" ]] && continue
 	  [[ "$$module_name" == "parent" ]] && continue
 	  [[ "$$module_name" == "bom-internal" ]] && continue
+	  if [[ -n "$(BASE_REPO_URL)" ]] && git -C "$(MONOREPO_DIR)" cat-file -e "origin/$(MAIN_BRANCH):$$module_name" 2>/dev/null; then
+	    continue
+	  fi
 
 	  for doc_file in "$${doc_files[@]}"; do
 	    file_path="$$module_dir/$$doc_file"
@@ -274,8 +304,12 @@ add-gitignore:
 	fi
 
 	dst="$(MONOREPO_DIR)/.gitignore"
-	cp "$$template" "$$dst"
-	echo "[INFO] Created $$dst from template"
+	if [[ -e "$$dst" ]]; then
+	  echo "[INFO] Keeping existing $$dst"
+	else
+	  cp "$$template" "$$dst"
+	  echo "[INFO] Created $$dst from template"
+	fi
 
 	# Stage the new file
 	(cd "$(MONOREPO_DIR)" && git add .gitignore)
@@ -303,9 +337,16 @@ add-workflows:
 
 	dst="$(MONOREPO_DIR)/.github"
 
-	# Copy into .github without removing files that other groups put there
-	mkdir -p "$$dst"
-	cp -r "$$github_template/." "$$dst/"
+	# Copy into .github without removing or overwriting files that are already there
+	while IFS= read -r -d '' src; do
+	  rel="$${src#"$$github_template"/}"
+	  if [[ -e "$$dst/$$rel" ]]; then
+	    echo "[INFO] Keeping existing .github/$$rel"
+	  else
+	    mkdir -p "$$(dirname "$$dst/$$rel")"
+	    cp "$$src" "$$dst/$$rel"
+	  fi
+	done < <(find "$$github_template" -type f -print0)
 	echo "[INFO] Copied .github directory to monorepo root"
 
 	# Stage the new directory
@@ -684,7 +725,9 @@ cherry-pick-init:
 	    echo ""
 	    echo "==> Processing branch: $$branch"
 
-	    if git log --format=%s "$$branch" | grep -Fx "$(INIT_COMMIT_MESSAGE)" >/dev/null; then
+	    range="$$branch"
+	    [[ -n "$(BASE_REPO_URL)" ]] && range="origin/$$branch..$$branch"
+	    if git log --format=%s "$$range" | grep -Fx "$(INIT_COMMIT_MESSAGE)" >/dev/null; then
 	      echo "[INFO] $$branch already has the initialization commit, skipping"
 	      continue
 	    fi

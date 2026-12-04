@@ -69,7 +69,33 @@ make all
 The monorepo will be created in `./monorepo/`.
 
 To move only the history, for repositories in any language, run `make git`. It needs no `config.env` unless you set
-`ADDITIONAL_BRANCHES` or `MONOREPO_DIR_NAME`.
+`ADDITIONAL_BRANCHES`, `MONOREPO_DIR_NAME`, or `BASE_REPO_URL`.
+
+## Merging into an existing repository
+
+Set `BASE_REPO_URL` in `config.env` to merge the repositories into an existing repository instead of an empty one:
+
+```bash
+BASE_REPO_URL=https://github.com/MyCompany/my-platform-monorepo
+ADDITIONAL_BRANCHES=lts/26.4
+```
+
+`make git` clones that repository into `./monorepo/` and merges every repository from `repos.txt` into its `main` and
+into each branch in `ADDITIONAL_BRANCHES`. The base repository's history is kept, and its URL stays the `origin` remote
+of the monorepo.
+
+- The base repository must have `main` and every branch in `ADDITIONAL_BRANCHES`. Otherwise `make clone` stops
+  before cloning anything, with `[ERROR] Branch <branch> not found in base repository <url>`.
+- A subdirectory from `repos.txt` must not exist in the base repository. Otherwise `make merge` stops with
+  `[ERROR] /<subdir> already exists in <branch>, cannot merge <repo> into it`.
+- The `common` group keeps the license files, `.gitignore`, and `.github/` files that the base repository already has,
+  and adds only the missing ones. It removes duplicate license files only from the merged subdirectories, not from
+  the directories the base repository already has.
+- The `maven` group is written for a new monorepo. `aggregator` leaves an existing root `pom.xml` unchanged, so the
+  merged modules are not added to it, and `add-maven-workflows` overwrites `.github/` files of the same name.
+
+When you open a pull request from the result into the base repository, merge it with a merge commit. A squash merge
+collapses the migrated history into a single commit.
 
 ## Available Commands
 
@@ -78,7 +104,7 @@ The targets are split into groups. `make all` runs `check-config` and then the g
 | Group | Targets | Description |
 |-------|---------|-------------|
 | `make git` | `clone`, `merge`, `checkout-main` | Move each repository's history into its subdirectory and merge the histories. Works for any language |
-| `make common` | `add-licence`, `add-gitignore`, `add-workflows` | Add license files, `.gitignore`, and the language-independent `.github/` files |
+| `make common` | `add-licence`, `add-gitignore`, `add-workflows` | Add license files, `.gitignore`, and the language-independent `.github/` files. A file already in the monorepo is kept |
 | `make maven` | `check-config`, `aggregator`, `add-maven-workflows` | Generate the root `pom.xml` and add the Maven workflows |
 | `make finalize` | `commit`, `cherry-pick-init` | Commit the staged changes and cherry-pick that commit to every branch in `ADDITIONAL_BRANCHES`. Safe to rerun |
 
@@ -89,9 +115,9 @@ Each target in a group can also be run on its own:
 | `make clone` | Clone repositories to `tmp/` |
 | `make merge` | Merge cloned repos into monorepo |
 | `make checkout-main` | Switch the monorepo to `main` |
-| `make add-licence` | Copy license files, remove from modules |
-| `make add-gitignore` | Create `.gitignore` in monorepo |
-| `make add-workflows` | Copy `templates/common/.github/` into the monorepo `.github/` |
+| `make add-licence` | Copy the license files the monorepo root lacks, remove them from modules |
+| `make add-gitignore` | Create `.gitignore` in monorepo unless it has one |
+| `make add-workflows` | Copy the files from `templates/common/.github/` that the monorepo `.github/` does not have yet |
 | `make check-config` | Check that the variables the maven group requires are set |
 | `make aggregator` | Generate root `pom.xml` |
 | `make add-maven-workflows` | Copy `templates/maven/.github/` into the monorepo `.github/` |

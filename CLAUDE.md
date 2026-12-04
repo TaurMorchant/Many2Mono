@@ -86,11 +86,11 @@ https://github.com/Netcracker/qubership-core-utils|core-utils
 | Команда | Группа | Описание |
 |---------|--------|----------|
 | `make clone` | git | Клонирование репозиториев в tmp/ |
-| `make merge` | git | Создание монорепы из уже склонированных репозиториев |
+| `make merge` | git | Создание монорепы из уже склонированных репозиториев, с нуля или поверх `BASE_REPO_URL` |
 | `make checkout-main` | git | Переключение монорепы на `main` |
-| `make add-licence` | common | Копирование LICENSE, CONTRIBUTING.md и др. в корень, удаление из модулей |
-| `make add-gitignore` | common | Создание .gitignore в корне монорепы |
-| `make add-workflows` | common | Копирование `templates/common/.github/` в .github/ монорепы |
+| `make add-licence` | common | Копирование LICENSE, CONTRIBUTING.md и др. в корень, если их там ещё нет, удаление из модулей |
+| `make add-gitignore` | common | Создание .gitignore в корне монорепы, если его там ещё нет |
+| `make add-workflows` | common | Копирование файлов из `templates/common/.github/`, которых ещё нет в .github/ монорепы |
 | `make check-config` | maven | Проверка параметров, обязательных для группы maven |
 | `make aggregator` | maven | Генерация корневого aggregator pom.xml |
 | `make add-maven-workflows` | maven | Копирование `templates/maven/.github/` в .github/ монорепы |
@@ -146,6 +146,7 @@ cp config.env.template config.env
 | `JAVA_VERSION` | Версия Java для компиляции | `17` |
 | `LOMBOK_VERSION` | Версия Lombok | `1.18.42` |
 | `ADDITIONAL_BRANCHES` | Ветки, которые переносятся вместе с `main`, через пробел. `main` переносится всегда | пусто |
+| `BASE_REPO_URL` | Существующий репозиторий, в ветки которого вливаются репозитории из `repos.txt`. Пустое значение — монорепа создаётся с нуля. См. «Сборка поверх существующего репозитория» | пусто |
 
 ### Вычисляемые параметры
 
@@ -157,7 +158,9 @@ cp config.env.template config.env
 ## Как работает
 
 ### Шаг 1: clone
-1. Для `main` и каждой ветки из `ADDITIONAL_BRANCHES`:
+1. Если задан `BASE_REPO_URL`, проверяет, что в базовом репозитории есть `main` и все ветки из `ADDITIONAL_BRANCHES`.
+   Если какой-то нет — **прерывает выполнение с ошибкой** до клонирования модулей
+2. Для `main` и каждой ветки из `ADDITIONAL_BRANCHES`:
    - Проверяет существование ветки в удалённом репозитории
    - Если ветка отсутствует — **прерывает выполнение с ошибкой**
    - Клонирует репозиторий как bare в `tmp/<repo>-<branch>.git`
@@ -165,9 +168,11 @@ cp config.env.template config.env
 
 ### Шаг 2: merge
 1. Для `main` и каждой ветки из `ADDITIONAL_BRANCHES`:
-   - `main`: создаёт пустую монорепу в `monorepo/`
-   - Остальные ветки: создаются как orphan branches (независимые истории)
+   - Без `BASE_REPO_URL`: для `main` создаёт пустую монорепу в `monorepo/`, остальные ветки создаёт как orphan branches
+     (независимые истории)
+   - С `BASE_REPO_URL`: клонирует базовый репозиторий в `monorepo/` и переключается на его ветку с тем же именем
    - Мёржит все уже склонированные репозитории из `tmp/` с `--allow-unrelated-histories`
+   - Если субдиректория модуля уже есть в ветке — **прерывает выполнение с ошибкой**
 
 ### Шаг 3: aggregator
 1. Читает шаблон из `templates/maven/aggregator-pom.xml`
@@ -220,7 +225,8 @@ cp config.env.template config.env
 4. Добавляет `bom-internal` в корневой aggregator pom.xml
 
 ### Шаг 6: add-licence
-1. Копирует файлы из `templates/common/licence/` в корень монорепы:
+1. Копирует файлы из `templates/common/licence/` в корень монорепы, если их там ещё нет (например, в базовом
+   репозитории):
    - `CODE-OF-CONDUCT.md`
    - `CONTRIBUTING.md`
    - `LICENSE`
@@ -229,9 +235,10 @@ cp config.env.template config.env
 
 ### Шаг 7: add-workflows и add-maven-workflows
 1. `add-workflows` копирует содержимое `templates/common/.github/` в `.github/` монорепы: workflows, CODEOWNERS и другие
-   файлы конфигурации
+   файлы конфигурации. Файлы, которые там уже есть, не перезаписывает
 2. `add-maven-workflows` копирует туда же `templates/maven/.github/`
-3. Оба таргета добавляют файлы поверх существующих и ничего не удаляют, поэтому порядок групп common и maven не важен
+3. Оба таргета ничего не удаляют, а имена файлов в двух шаблонах не пересекаются, поэтому порядок групп common и maven не
+   важен
 
 ## Плейсхолдеры в шаблонах
 
@@ -302,6 +309,26 @@ cp config.env.template config.env
 - Позволяет централизованно управлять всеми зависимостями монорепы
 - Пример property: `<core-utils.version>1.0.0-SNAPSHOT</core-utils.version>`
 
+## Сборка поверх существующего репозитория
+
+Если задан `BASE_REPO_URL`, `make git` не создаёт пустую монорепу, а клонирует этот репозиторий и вливает модули из
+`repos.txt` в его `main` и в каждую ветку из `ADDITIONAL_BRANCHES`. История базового репозитория сохраняется, его URL
+остаётся remote `origin` монорепы.
+
+- В базовом репозитории должны быть `main` и все ветки из `ADDITIONAL_BRANCHES`. Иначе `clone` останавливается до
+  клонирования модулей: `[ERROR] Branch <branch> not found in base repository <url>`.
+- Субдиректории из `repos.txt` не должно быть в базовом репозитории. Иначе `merge` останавливается:
+  `[ERROR] /<subdir> already exists in <branch>, cannot merge <repo> into it`.
+- Группа common сохраняет лицензионные файлы, `.gitignore` и файлы в `.github/`, которые уже есть в базовом репозитории,
+  и добавляет только недостающие. Дубликаты лицензионных файлов она удаляет только из влитых субдиректорий, а
+  директории, которые уже были в базовом репозитории, не трогает.
+- Группа maven рассчитана на новую монорепу. `aggregator` не меняет существующий корневой `pom.xml`, поэтому влитые
+  модули в него не попадают, а `add-maven-workflows` перезаписывает одноимённые файлы в `.github/`.
+- `cherry-pick-init` ищет коммит инициализации только среди коммитов, добавленных поверх ветки базового репозитория.
+  Поэтому если базовый репозиторий сам был собран Many2Mono, его старый коммит инициализации не мешает переносу нового.
+
+PR из результата в базовый репозиторий нужно мержить merge-коммитом: squash сожмёт перенесённую историю в один коммит.
+
 ## Поддержка LTS веток
 
 Для переноса LTS веток из исходных репозиториев в монорепу:
@@ -319,8 +346,9 @@ cp config.env.template config.env
 3. **Результат:**
    - Создаётся монорепа с несколькими ветками
    - Каждая ветка содержит все модули в соответствующем состоянии
-   - Ветки являются независимыми историями (orphan branches)
-   - `git log --all --graph` показывает отдельные деревья для каждой ветки
+   - Без `BASE_REPO_URL` ветки являются независимыми историями (orphan branches), и `git log --all --graph`
+     показывает отдельные деревья для каждой ветки. С `BASE_REPO_URL` каждая ветка продолжает одноимённую ветку
+     базового репозитория
 
 4. **Проверка:**
    ```bash
