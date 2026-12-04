@@ -30,6 +30,7 @@ MONOREPO_VERSION ?= 1.0.0-SNAPSHOT
 JAVA_VERSION ?= 17
 LOMBOK_VERSION ?= 1.18.42
 ADDITIONAL_BRANCHES ?=
+BASE_REPO_URL ?=
 
 # Main branch is always first (hardcoded)
 MAIN_BRANCH := main
@@ -55,15 +56,14 @@ GITHUB_PACKAGES_URL = https://maven.pkg.github.com/$(GITHUB_ORG)/$(GITHUB_REPO)
 .PHONY: parent bom module-bom root-bom bom-clean check-bom
 
 # =============================================================================
-# GROUPS: Run in this order: git, common, maven, finalize
+# GROUPS: Run in this order: git, maven, finalize
 # =============================================================================
 
 git: clone merge checkout-main
-common: add-licence add-gitignore add-workflows
-maven: check-config aggregator add-maven-workflows
+maven: check-config aggregator
 finalize: commit cherry-pick-init
 
-all: check-config git common maven finalize
+all: check-config git maven finalize
 
 # ============================ GIT ============================================
 
@@ -80,6 +80,22 @@ clone: check-init
 	@echo "==> Cloning repos and moving to subdirectories"
 	mkdir -p "$(TMP_DIR)"
 
+	if [[ -n "$(BASE_REPO_URL)" ]]; then
+	  for branch in $(BRANCHES); do
+	    rc=0
+	    git ls-remote --exit-code --heads "$(BASE_REPO_URL)" "refs/heads/$$branch" >/dev/null || rc=$$?
+	    if [[ $$rc -eq 2 ]]; then
+	      echo "[ERROR] Branch $$branch not found in base repository $(BASE_REPO_URL)" >&2
+	      echo "Please ensure the base repository has the required branches: $(BRANCHES)" >&2
+	      exit 1
+	    elif [[ $$rc -ne 0 ]]; then
+	      echo "[ERROR] Cannot list branches of base repository $(BASE_REPO_URL), git ls-remote exited with $$rc" >&2
+	      exit 1
+	    fi
+	  done
+	fi
+
+	missing=()
 	while IFS='|' read -r url subdir || [[ -n "$$url" ]]; do
 	  [[ -z "$$url" || "$$url" == \#* ]] && continue
 	  repo="$$(basename "$$url" .git)"
@@ -93,10 +109,18 @@ clone: check-init
 
 	    rm -rf "$$bare"
 
-	    # Check if branch exists in remote repo
-	    if ! git ls-remote --heads "$$url" "$$branch" | grep -q "$$branch"; then
-	      echo "[ERROR] Branch $$branch not found in $$repo" >&2
-	      echo "Please ensure all repositories have the required branches: $(BRANCHES)" >&2
+	    rc=0
+	    git ls-remote --exit-code --heads "$$url" "refs/heads/$$branch" >/dev/null || rc=$$?
+	    if [[ $$rc -eq 2 && "$$branch" == "$(MAIN_BRANCH)" ]]; then
+	      echo "[ERROR] Branch $(MAIN_BRANCH) not found in $$repo" >&2
+	      echo "Please ensure every repository in $(REPOS_FILE) has $(MAIN_BRANCH)" >&2
+	      exit 1
+	    elif [[ $$rc -eq 2 ]]; then
+	      echo "[WARN] Branch $$branch not found in $$repo, /$$subdir will be missing from $$branch in the monorepo" >&2
+	      missing+=("$$branch: /$$subdir ($$repo)")
+	      continue
+	    elif [[ $$rc -ne 0 ]]; then
+	      echo "[ERROR] Cannot list branches of $$url, git ls-remote exited with $$rc" >&2
 	      exit 1
 	    fi
 
@@ -111,6 +135,12 @@ clone: check-init
 	    )
 	  done
 	done < "$(REPOS_FILE)"
+
+	if [[ $${#missing[@]} -gt 0 ]]; then
+	  echo "" >&2
+	  echo "[WARN] These modules lack a branch and will be missing from it in the monorepo:" >&2
+	  printf '[WARN]   %s\n' "$${missing[@]}" >&2
+	fi
 
 	@echo ""
 	@echo "DONE. Repos cloned and prepared in $(TMP_DIR)"
@@ -134,11 +164,15 @@ merge: check-init
 	  echo "==> Processing branch: $$branch"
 
 	  if [ "$$first_branch" = true ]; then
-	    # For first branch (usually main), create fresh monorepo
+	    # For first branch (main), create fresh monorepo or clone the base repository
 	    rm -rf "$(MONOREPO_DIR)"
-	    git init -b "$$branch" "$(MONOREPO_DIR)"
+	    if [[ -n "$(BASE_REPO_URL)" ]]; then
+	      git clone "$(BASE_REPO_URL)" "$(MONOREPO_DIR)"
+	    else
+	      git init -b "$$branch" "$(MONOREPO_DIR)"
+	    fi
 	    first_branch=false
-	  else
+	  elif [[ -z "$(BASE_REPO_URL)" ]]; then
 	    # For subsequent branches, create orphan branch
 	    (
 	      cd "$(MONOREPO_DIR)"
@@ -149,7 +183,11 @@ merge: check-init
 
 	  (
 	    cd "$(MONOREPO_DIR)"
-	    git commit --allow-empty -m "Initial monorepo commit ($$branch)"
+	    if [[ -n "$(BASE_REPO_URL)" ]]; then
+	      git checkout -B "$$branch" "origin/$$branch"
+	    else
+	      git commit --allow-empty -m "Initial monorepo commit ($$branch)"
+	    fi
 
 	    echo "==> Merging rewritten histories for $$branch"
 
@@ -162,6 +200,12 @@ merge: check-init
 	      if [[ ! -d "$$bare" ]]; then
 	        echo "[WARN] Skipping $$repo ($$branch) - not found in $(TMP_DIR)" >&2
 	        continue
+	      fi
+
+	      if [[ -e "$$subdir" ]]; then
+	        echo "[ERROR] /$$subdir already exists in $$branch, cannot merge $$repo into it" >&2
+	        echo "Please choose another subdirectory for $$repo in $(REPOS_FILE)" >&2
+	        exit 1
 	      fi
 
 	      remote_name="$${subdir}-$${branch_safe}"
@@ -193,126 +237,6 @@ checkout-main:
 
 	(cd "$(MONOREPO_DIR)" && git checkout "$(MAIN_BRANCH)")
 	@echo "[INFO] Switched to branch: $(MAIN_BRANCH)"
-
-# ============================ COMMON =========================================
-
-# =============================================================================
-# ADD-LICENCE: Copy license and community files to monorepo root, remove from modules
-# =============================================================================
-
-add-licence:
-	@echo "==> Copying license and community files to monorepo root"
-
-	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
-	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
-	  exit 1
-	fi
-
-	licence_dir="$(COMMON_TEMPLATES_DIR)/licence"
-	if [[ ! -d "$$licence_dir" ]]; then
-	  echo "[ERROR] Licence templates directory not found: $$licence_dir"
-	  exit 1
-	fi
-
-	# Files to copy to root and remove from modules
-	doc_files=("CODE-OF-CONDUCT.md" "CONTRIBUTING.md" "LICENSE" "SECURITY.md")
-
-	# Copy files from templates/common/licence to monorepo root
-	for doc_file in "$${doc_files[@]}"; do
-	  src="$$licence_dir/$$doc_file"
-	  dst="$(MONOREPO_DIR)/$$doc_file"
-	  if [[ -f "$$src" ]]; then
-	    cp "$$src" "$$dst"
-	    echo "[INFO] Copied $$doc_file to monorepo root"
-	  else
-	    echo "[WARN] Template not found: $$src"
-	  fi
-	done
-
-	# Remove these files from first-level modules
-	@echo "==> Removing duplicate files from modules"
-
-	while IFS= read -r -d '' module_dir; do
-	  module_name="$$(basename "$$module_dir")"
-
-	  # Skip special directories
-	  [[ "$$module_name" == ".git" ]] && continue
-	  [[ "$$module_name" == "parent" ]] && continue
-	  [[ "$$module_name" == "bom-internal" ]] && continue
-
-	  for doc_file in "$${doc_files[@]}"; do
-	    file_path="$$module_dir/$$doc_file"
-	    if [[ -f "$$file_path" ]]; then
-	      (cd "$(MONOREPO_DIR)" && git rm -q "$$module_name/$$doc_file")
-	      echo "[INFO]   Removed $$doc_file from $$module_name"
-	    fi
-	  done
-	done < <(find "$(MONOREPO_DIR)" -mindepth 1 -maxdepth 1 -type d -print0)
-
-	# Stage new files in root
-	(cd "$(MONOREPO_DIR)" && git add CODE-OF-CONDUCT.md CONTRIBUTING.md LICENSE SECURITY.md)
-
-	@echo ""
-	@echo "[INFO] License and community files copied successfully"
-
-# =============================================================================
-# ADD-GITIGNORE: Create .gitignore in monorepo root from template
-# =============================================================================
-
-add-gitignore:
-	@echo "==> Creating .gitignore in monorepo root"
-
-	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
-	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
-	  exit 1
-	fi
-
-	template="$(COMMON_TEMPLATES_DIR)/gitignore"
-	if [[ ! -f "$$template" ]]; then
-	  echo "[ERROR] Template not found: $$template"
-	  exit 1
-	fi
-
-	dst="$(MONOREPO_DIR)/.gitignore"
-	cp "$$template" "$$dst"
-	echo "[INFO] Created $$dst from template"
-
-	# Stage the new file
-	(cd "$(MONOREPO_DIR)" && git add .gitignore)
-
-	@echo ""
-	@echo "[INFO] .gitignore created successfully"
-
-# =============================================================================
-# ADD-WORKFLOWS: Copy .github directory to monorepo root
-# =============================================================================
-
-add-workflows:
-	@echo "==> Copying .github directory to monorepo root"
-
-	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
-	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
-	  exit 1
-	fi
-
-	github_template="$(COMMON_TEMPLATES_DIR)/.github"
-	if [[ ! -d "$$github_template" ]]; then
-	  echo "[ERROR] .github template directory not found: $$github_template"
-	  exit 1
-	fi
-
-	dst="$(MONOREPO_DIR)/.github"
-
-	# Copy into .github without removing files that other groups put there
-	mkdir -p "$$dst"
-	cp -r "$$github_template/." "$$dst/"
-	echo "[INFO] Copied .github directory to monorepo root"
-
-	# Stage the new directory
-	(cd "$(MONOREPO_DIR)" && git add .github/)
-
-	@echo ""
-	@echo "[INFO] .github directory copied successfully"
 
 # ============================ MAVEN ==========================================
 
@@ -591,34 +515,6 @@ add-lombok-processor:
 	@echo ""
 	@echo "[INFO] Lombok processor configuration completed"
 
-# =============================================================================
-# ADD-MAVEN-WORKFLOWS: Copy Maven workflows into monorepo .github directory
-# =============================================================================
-
-add-maven-workflows:
-	@echo "==> Copying Maven workflows to monorepo root"
-
-	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
-	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
-	  exit 1
-	fi
-
-	github_template="$(MAVEN_TEMPLATES_DIR)/.github"
-	if [[ ! -d "$$github_template" ]]; then
-	  echo "[ERROR] .github template directory not found: $$github_template"
-	  exit 1
-	fi
-
-	dst="$(MONOREPO_DIR)/.github"
-	mkdir -p "$$dst"
-	cp -r "$$github_template/." "$$dst/"
-	echo "[INFO] Copied Maven workflows to monorepo root"
-
-	(cd "$(MONOREPO_DIR)" && git add .github/)
-
-	@echo ""
-	@echo "[INFO] Maven workflows copied successfully"
-
 # ============================ FINALIZE =======================================
 
 # =============================================================================
@@ -684,7 +580,9 @@ cherry-pick-init:
 	    echo ""
 	    echo "==> Processing branch: $$branch"
 
-	    if git log --format=%s "$$branch" | grep -Fx "$(INIT_COMMIT_MESSAGE)" >/dev/null; then
+	    range="$$branch"
+	    [[ -n "$(BASE_REPO_URL)" ]] && range="origin/$$branch..$$branch"
+	    if git log --format=%s "$$range" | grep -Fx "$(INIT_COMMIT_MESSAGE)" >/dev/null; then
 	      echo "[INFO] $$branch already has the initialization commit, skipping"
 	      continue
 	    fi
@@ -708,7 +606,173 @@ cherry-pick-init:
 	@echo ""
 	@echo "[INFO] Cherry-pick step completed"
 
+# ============================ COMMON: EXPERIMENTAL ===========================
+
+common: add-gitignore add-workflows
+
+# =============================================================================
+# ADD-GITIGNORE: Create .gitignore in monorepo root from template
+# =============================================================================
+
+add-gitignore:
+	@echo "==> Creating .gitignore in monorepo root"
+
+	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
+	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
+	  exit 1
+	fi
+
+	template="$(COMMON_TEMPLATES_DIR)/gitignore"
+	if [[ ! -f "$$template" ]]; then
+	  echo "[ERROR] Template not found: $$template"
+	  exit 1
+	fi
+
+	dst="$(MONOREPO_DIR)/.gitignore"
+	if [[ -e "$$dst" ]]; then
+	  echo "[INFO] Keeping existing $$dst"
+	else
+	  cp "$$template" "$$dst"
+	  echo "[INFO] Created $$dst from template"
+	fi
+
+	# Stage the new file
+	(cd "$(MONOREPO_DIR)" && git add .gitignore)
+
+	@echo ""
+	@echo "[INFO] .gitignore created successfully"
+
+# =============================================================================
+# ADD-WORKFLOWS: Copy .github directory to monorepo root
+# =============================================================================
+
+add-workflows:
+	@echo "==> Copying .github directory to monorepo root"
+
+	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
+	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
+	  exit 1
+	fi
+
+	github_template="$(COMMON_TEMPLATES_DIR)/.github"
+	if [[ ! -d "$$github_template" ]]; then
+	  echo "[ERROR] .github template directory not found: $$github_template"
+	  exit 1
+	fi
+
+	dst="$(MONOREPO_DIR)/.github"
+
+	# Copy into .github without removing or overwriting files that are already there
+	while IFS= read -r -d '' src; do
+	  rel="$${src#"$$github_template"/}"
+	  if [[ -e "$$dst/$$rel" ]]; then
+	    echo "[INFO] Keeping existing .github/$$rel"
+	  else
+	    mkdir -p "$$(dirname "$$dst/$$rel")"
+	    cp "$$src" "$$dst/$$rel"
+	  fi
+	done < <(find "$$github_template" -type f -print0)
+	echo "[INFO] Copied .github directory to monorepo root"
+
+	# Stage the new directory
+	(cd "$(MONOREPO_DIR)" && git add .github/)
+
+	@echo ""
+	@echo "[INFO] .github directory copied successfully"
+
+# =============================================================================
+# ADD-LICENCE: Copy license and community files to monorepo root, remove from modules
+# =============================================================================
+
+add-licence:
+	@echo "==> Copying license and community files to monorepo root"
+
+	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
+	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
+	  exit 1
+	fi
+
+	licence_dir="$(COMMON_TEMPLATES_DIR)/licence"
+	if [[ ! -d "$$licence_dir" ]]; then
+	  echo "[ERROR] Licence templates directory not found: $$licence_dir"
+	  exit 1
+	fi
+
+	# Files to copy to root and remove from modules
+	doc_files=("CODE-OF-CONDUCT.md" "CONTRIBUTING.md" "LICENSE" "SECURITY.md")
+
+	# Copy files from templates/common/licence to monorepo root
+	for doc_file in "$${doc_files[@]}"; do
+	  src="$$licence_dir/$$doc_file"
+	  dst="$(MONOREPO_DIR)/$$doc_file"
+	  if [[ -e "$$dst" ]]; then
+	    echo "[INFO] Keeping existing $$doc_file in monorepo root"
+	  elif [[ -f "$$src" ]]; then
+	    cp "$$src" "$$dst"
+	    echo "[INFO] Copied $$doc_file to monorepo root"
+	  else
+	    echo "[WARN] Template not found: $$src"
+	  fi
+	done
+
+	# Remove these files from first-level modules
+	@echo "==> Removing duplicate files from modules"
+
+	while IFS= read -r -d '' module_dir; do
+	  module_name="$$(basename "$$module_dir")"
+
+	  # Skip special directories
+	  [[ "$$module_name" == ".git" ]] && continue
+	  [[ "$$module_name" == "parent" ]] && continue
+	  [[ "$$module_name" == "bom-internal" ]] && continue
+	  if [[ -n "$(BASE_REPO_URL)" ]] && git -C "$(MONOREPO_DIR)" cat-file -e "origin/$(MAIN_BRANCH):$$module_name" 2>/dev/null; then
+	    continue
+	  fi
+
+	  for doc_file in "$${doc_files[@]}"; do
+	    file_path="$$module_dir/$$doc_file"
+	    if [[ -f "$$file_path" ]]; then
+	      (cd "$(MONOREPO_DIR)" && git rm -q "$$module_name/$$doc_file")
+	      echo "[INFO]   Removed $$doc_file from $$module_name"
+	    fi
+	  done
+	done < <(find "$(MONOREPO_DIR)" -mindepth 1 -maxdepth 1 -type d -print0)
+
+	# Stage new files in root
+	(cd "$(MONOREPO_DIR)" && git add CODE-OF-CONDUCT.md CONTRIBUTING.md LICENSE SECURITY.md)
+
+	@echo ""
+	@echo "[INFO] License and community files copied successfully"
+
 # ============================ MAVEN: EXPERIMENTAL ============================
+
+# =============================================================================
+# ADD-MAVEN-WORKFLOWS: Copy Maven workflows into monorepo .github directory
+# =============================================================================
+
+add-maven-workflows:
+	@echo "==> Copying Maven workflows to monorepo root"
+
+	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
+	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
+	  exit 1
+	fi
+
+	github_template="$(MAVEN_TEMPLATES_DIR)/.github"
+	if [[ ! -d "$$github_template" ]]; then
+	  echo "[ERROR] .github template directory not found: $$github_template"
+	  exit 1
+	fi
+
+	dst="$(MONOREPO_DIR)/.github"
+	mkdir -p "$$dst"
+	cp -r "$$github_template/." "$$dst/"
+	echo "[INFO] Copied Maven workflows to monorepo root"
+
+	(cd "$(MONOREPO_DIR)" && git add .github/)
+
+	@echo ""
+	@echo "[INFO] Maven workflows copied successfully"
 
 # BOM: Generate all BOMs (module-level and root)
 bom: module-bom root-bom
