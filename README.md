@@ -10,7 +10,7 @@ for a repository in any language; the Maven steps are a separate group you can s
 - Merges all histories into a single monorepo
 - Generates a root `pom.xml` aggregator
 - Configures SCM, distribution management, and other Maven settings
-- Copies license files and GitHub workflows
+- Offers experimental commands to copy `.gitignore`, license files, and GitHub workflows
 
 ## Requirements
 
@@ -71,6 +71,10 @@ The monorepo will be created in `./monorepo/`.
 To move only the history, for repositories in any language, run `make git`. It needs no `config.env` unless you set
 `ADDITIONAL_BRANCHES`, `MONOREPO_DIR_NAME`, or `BASE_REPO_URL`.
 
+Every repository must have `main`. A repository that lacks a branch from `ADDITIONAL_BRANCHES` is left out of that
+branch of the monorepo: `make clone` prints `[WARN] Branch <branch> not found in <repo>, /<subdir> will be missing from
+<branch> in the monorepo` and lists all such cases again when it finishes.
+
 ## Merging into an existing repository
 
 Set `BASE_REPO_URL` in `config.env` to merge the repositories into an existing repository instead of an empty one:
@@ -89,16 +93,16 @@ of the monorepo.
 - A subdirectory from `repos.txt` must not exist in the base repository. Otherwise `make merge` stops with
   `[ERROR] /<subdir> already exists in <branch>, cannot merge <repo> into it`. The same check also stops two lines of
   `repos.txt` that name one subdirectory, with or without `BASE_REPO_URL`.
-- The `common` group keeps the license files, `.gitignore`, and `.github/` files that the base repository already has,
-  and adds only the missing ones. It removes duplicate license files only from the merged subdirectories, not from
-  the directories the base repository already has.
-- The `common` group looks only at `main`, and `cherry-pick-init` copies its commit to the other branches. If a branch
+- The experimental `common` group keeps the `.gitignore` and `.github/` files that the base repository already has, and adds only
+  the missing ones.
+- The experimental `common` group looks only at `main`, and `cherry-pick-init` copies its commit to the other branches. If a branch
   in `ADDITIONAL_BRANCHES` has one of these files and `main` does not, the cherry-pick conflicts and `make finalize`
   stops.
 - `cherry-pick-init` looks for an earlier `chore: monorepo initialization` commit only among the commits added on top
   of the base branch, so one that the base repository already has does not stop the new one.
 - The `maven` group is written for a new monorepo. `aggregator` leaves an existing root `pom.xml` unchanged, so the
-  merged modules are not added to it, and `add-maven-workflows` overwrites `.github/` files of the same name.
+  merged modules are not added to it. The experimental `add-maven-workflows` target overwrites `.github/` files of
+  the same name.
 
 When you open a pull request from the result into the base repository, merge it with a merge commit. A squash merge
 collapses the migrated history into a single commit.
@@ -110,8 +114,7 @@ The targets are split into groups. `make all` runs `check-config` and then the g
 | Group | Targets | Description |
 |-------|---------|-------------|
 | `make git` | `clone`, `merge`, `checkout-main` | Move each repository's history into its subdirectory and merge the histories. Works for any language |
-| `make common` | `add-licence`, `add-gitignore`, `add-workflows` | Add license files, `.gitignore`, and the language-independent `.github/` files. A file already in the monorepo is kept |
-| `make maven` | `check-config`, `aggregator`, `add-maven-workflows` | Generate the root `pom.xml` and add the Maven workflows |
+| `make maven` | `check-config`, `aggregator` | Generate the root `pom.xml` |
 | `make finalize` | `commit`, `cherry-pick-init` | Commit the staged changes and cherry-pick that commit to every branch in `ADDITIONAL_BRANCHES`. Safe to rerun |
 
 Each target in a group can also be run on its own:
@@ -121,26 +124,31 @@ Each target in a group can also be run on its own:
 | `make clone` | Clone repositories to `tmp/` |
 | `make merge` | Merge cloned repos into monorepo |
 | `make checkout-main` | Switch the monorepo to `main` |
-| `make add-licence` | Copy the license files the monorepo root lacks, remove them from modules |
-| `make add-gitignore` | Create `.gitignore` in monorepo unless it has one |
-| `make add-workflows` | Copy the files from `templates/common/.github/` that the monorepo `.github/` does not have yet |
 | `make check-config` | Check that the variables the maven group requires are set |
 | `make aggregator` | Generate root `pom.xml` |
-| `make add-maven-workflows` | Copy `templates/maven/.github/` into the monorepo `.github/` |
 | `make commit` | Commit the staged changes |
 | `make cherry-pick-init` | Cherry-pick the `chore: monorepo initialization` commit from `main` to every branch in `ADDITIONAL_BRANCHES`. Does nothing if the tip of `main` is another commit, and skips a branch that already has it (with `BASE_REPO_URL`, among the commits added on top of the base branch) |
+
+### Experimental targets
+
+Template copying is experimental. Run these commands explicitly on `main` before `make finalize`.
+`make all`, `make git`, and `make maven` do not run them.
+
+`make common` runs `add-gitignore` and `add-workflows`; license files and Maven workflows require separate commands.
+
+| Command | Description |
+|---------|-------------|
+| `make common` | Run `add-gitignore` and `add-workflows` |
+| `make add-gitignore` | Create `.gitignore` in monorepo unless it has one |
+| `make add-workflows` | Copy the files from `templates/common/.github/` that the monorepo `.github/` does not have yet |
+| `make add-maven-workflows` | Copy `templates/maven/.github/` into the monorepo `.github/` |
+| `make add-licence` | Copy `LICENSE`, `CONTRIBUTING.md`, `CODE-OF-CONDUCT.md`, and `SECURITY.md` from `templates/common/licence/` to the monorepo root unless it has them, and remove them from the merged subdirectories. Run it before `make finalize`. When a module lacks a branch from `ADDITIONAL_BRANCHES`, `cherry-pick-init` conflicts on that branch, because git sees the removed files as moved to the root |
 
 ## Output Structure
 
 ```
 monorepo/
 ├── pom.xml              # Root aggregator
-├── .gitignore
-├── .github/             # GitHub Actions, CODEOWNERS
-├── LICENSE
-├── CONTRIBUTING.md
-├── CODE-OF-CONDUCT.md
-├── SECURITY.md
 ├── module-one/          # First repository
 │   └── pom.xml
 └── module-two/          # Second repository
