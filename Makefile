@@ -5,6 +5,8 @@ SHELL := /bin/bash
 ROOT := $(abspath .)
 REPOS_FILE := $(ROOT)/repos.txt
 TEMPLATES_DIR := $(ROOT)/templates
+COMMON_TEMPLATES_DIR := $(TEMPLATES_DIR)/common
+MAVEN_TEMPLATES_DIR := $(TEMPLATES_DIR)/maven
 CONFIG_FILE := $(ROOT)/config.env
 
 # =============================================================================
@@ -16,7 +18,7 @@ CONFIG_FILE := $(ROOT)/config.env
 # Configuration with defaults
 # =============================================================================
 
-# Required properties (must be set in config.env)
+# Required by the maven group (must be set in config.env)
 MONOREPO_GROUP_ID ?=
 MONOREPO_ARTIFACT_ID ?=
 GITHUB_ORG ?=
@@ -34,6 +36,8 @@ MAIN_BRANCH := main
 # All branches = main + additional branches
 BRANCHES := $(MAIN_BRANCH) $(ADDITIONAL_BRANCHES)
 
+INIT_COMMIT_MESSAGE := chore: monorepo initialization
+
 # Derived paths
 TMP_DIR := $(ROOT)/tmp
 MONOREPO_DIR := $(ROOT)/$(MONOREPO_DIR_NAME)
@@ -43,33 +47,25 @@ GITHUB_URL = https://github.com/$(GITHUB_ORG)/$(GITHUB_REPO)
 GITHUB_SCM_URL = scm:git:$(GITHUB_URL).git
 GITHUB_PACKAGES_URL = https://maven.pkg.github.com/$(GITHUB_ORG)/$(GITHUB_REPO)
 
-.PHONY: all clone merge checkout-main aggregator rewrite-scm add-lombok-processor add-licence add-gitignore add-workflows commit cherry-pick-init check-init check-config
+.PHONY: all git common maven finalize
+.PHONY: check-init clone merge checkout-main
+.PHONY: add-licence add-gitignore add-workflows
+.PHONY: check-config aggregator rewrite-scm add-lombok-processor add-maven-workflows
+.PHONY: commit cherry-pick-init
 .PHONY: parent bom module-bom root-bom bom-clean check-bom
 
-all: check-config clone merge checkout-main aggregator add-licence add-gitignore add-workflows commit cherry-pick-init
-
 # =============================================================================
-# CHECK-CONFIG: Validate required configuration
+# GROUPS: Run in this order: git, common, maven, finalize
 # =============================================================================
 
-check-config:
-	@missing=""
-	@[[ -z "$(MONOREPO_GROUP_ID)" ]] && missing="$$missing MONOREPO_GROUP_ID"
-	@[[ -z "$(MONOREPO_ARTIFACT_ID)" ]] && missing="$$missing MONOREPO_ARTIFACT_ID"
-	@[[ -z "$(GITHUB_ORG)" ]] && missing="$$missing GITHUB_ORG"
-	@[[ -z "$(GITHUB_REPO)" ]] && missing="$$missing GITHUB_REPO"
-	@if [[ -n "$$missing" ]]; then
-	  echo "[ERROR] Missing required configuration:$$missing"
-	  echo ""
-	  echo "Please copy config.env.template to config.env and fill in the required values:"
-	  echo "  cp config.env.template config.env"
-	  echo "  # Edit config.env with your values"
-	  exit 1
-	fi
-	@echo "[OK] Configuration validated"
+git: clone merge checkout-main
+common: add-licence add-gitignore add-workflows
+maven: check-config aggregator add-maven-workflows
+finalize: commit cherry-pick-init
 
-# BOM: Generate all BOMs (module-level and root)
-bom: module-bom root-bom
+all: check-config git common maven finalize
+
+# ============================ GIT ============================================
 
 # =============================================================================
 # CLONE: Clone repos and apply filter-repo to move them to subdirectories
@@ -198,6 +194,148 @@ checkout-main:
 	(cd "$(MONOREPO_DIR)" && git checkout "$(MAIN_BRANCH)")
 	@echo "[INFO] Switched to branch: $(MAIN_BRANCH)"
 
+# ============================ COMMON =========================================
+
+# =============================================================================
+# ADD-LICENCE: Copy license and community files to monorepo root, remove from modules
+# =============================================================================
+
+add-licence:
+	@echo "==> Copying license and community files to monorepo root"
+
+	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
+	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
+	  exit 1
+	fi
+
+	licence_dir="$(COMMON_TEMPLATES_DIR)/licence"
+	if [[ ! -d "$$licence_dir" ]]; then
+	  echo "[ERROR] Licence templates directory not found: $$licence_dir"
+	  exit 1
+	fi
+
+	# Files to copy to root and remove from modules
+	doc_files=("CODE-OF-CONDUCT.md" "CONTRIBUTING.md" "LICENSE" "SECURITY.md")
+
+	# Copy files from templates/common/licence to monorepo root
+	for doc_file in "$${doc_files[@]}"; do
+	  src="$$licence_dir/$$doc_file"
+	  dst="$(MONOREPO_DIR)/$$doc_file"
+	  if [[ -f "$$src" ]]; then
+	    cp "$$src" "$$dst"
+	    echo "[INFO] Copied $$doc_file to monorepo root"
+	  else
+	    echo "[WARN] Template not found: $$src"
+	  fi
+	done
+
+	# Remove these files from first-level modules
+	@echo "==> Removing duplicate files from modules"
+
+	while IFS= read -r -d '' module_dir; do
+	  module_name="$$(basename "$$module_dir")"
+
+	  # Skip special directories
+	  [[ "$$module_name" == ".git" ]] && continue
+	  [[ "$$module_name" == "parent" ]] && continue
+	  [[ "$$module_name" == "bom-internal" ]] && continue
+
+	  for doc_file in "$${doc_files[@]}"; do
+	    file_path="$$module_dir/$$doc_file"
+	    if [[ -f "$$file_path" ]]; then
+	      (cd "$(MONOREPO_DIR)" && git rm -q "$$module_name/$$doc_file")
+	      echo "[INFO]   Removed $$doc_file from $$module_name"
+	    fi
+	  done
+	done < <(find "$(MONOREPO_DIR)" -mindepth 1 -maxdepth 1 -type d -print0)
+
+	# Stage new files in root
+	(cd "$(MONOREPO_DIR)" && git add CODE-OF-CONDUCT.md CONTRIBUTING.md LICENSE SECURITY.md)
+
+	@echo ""
+	@echo "[INFO] License and community files copied successfully"
+
+# =============================================================================
+# ADD-GITIGNORE: Create .gitignore in monorepo root from template
+# =============================================================================
+
+add-gitignore:
+	@echo "==> Creating .gitignore in monorepo root"
+
+	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
+	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
+	  exit 1
+	fi
+
+	template="$(COMMON_TEMPLATES_DIR)/gitignore"
+	if [[ ! -f "$$template" ]]; then
+	  echo "[ERROR] Template not found: $$template"
+	  exit 1
+	fi
+
+	dst="$(MONOREPO_DIR)/.gitignore"
+	cp "$$template" "$$dst"
+	echo "[INFO] Created $$dst from template"
+
+	# Stage the new file
+	(cd "$(MONOREPO_DIR)" && git add .gitignore)
+
+	@echo ""
+	@echo "[INFO] .gitignore created successfully"
+
+# =============================================================================
+# ADD-WORKFLOWS: Copy .github directory to monorepo root
+# =============================================================================
+
+add-workflows:
+	@echo "==> Copying .github directory to monorepo root"
+
+	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
+	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
+	  exit 1
+	fi
+
+	github_template="$(COMMON_TEMPLATES_DIR)/.github"
+	if [[ ! -d "$$github_template" ]]; then
+	  echo "[ERROR] .github template directory not found: $$github_template"
+	  exit 1
+	fi
+
+	dst="$(MONOREPO_DIR)/.github"
+
+	# Copy into .github without removing files that other groups put there
+	mkdir -p "$$dst"
+	cp -r "$$github_template/." "$$dst/"
+	echo "[INFO] Copied .github directory to monorepo root"
+
+	# Stage the new directory
+	(cd "$(MONOREPO_DIR)" && git add .github/)
+
+	@echo ""
+	@echo "[INFO] .github directory copied successfully"
+
+# ============================ MAVEN ==========================================
+
+# =============================================================================
+# CHECK-CONFIG: Validate required configuration
+# =============================================================================
+
+check-config:
+	@missing=""
+	@[[ -z "$(MONOREPO_GROUP_ID)" ]] && missing="$$missing MONOREPO_GROUP_ID"
+	@[[ -z "$(MONOREPO_ARTIFACT_ID)" ]] && missing="$$missing MONOREPO_ARTIFACT_ID"
+	@[[ -z "$(GITHUB_ORG)" ]] && missing="$$missing GITHUB_ORG"
+	@[[ -z "$(GITHUB_REPO)" ]] && missing="$$missing GITHUB_REPO"
+	@if [[ -n "$$missing" ]]; then
+	  echo "[ERROR] Missing required configuration:$$missing"
+	  echo ""
+	  echo "Please copy config.env.template to config.env and fill in the required values:"
+	  echo "  cp config.env.template config.env"
+	  echo "  # Edit config.env with your values"
+	  exit 1
+	fi
+	@echo "[OK] Configuration validated"
+
 # =============================================================================
 # AGGREGATOR: Create root aggregator pom.xml
 # =============================================================================
@@ -210,7 +348,7 @@ aggregator:
 	  exit 1
 	fi
 
-	template="$(TEMPLATES_DIR)/aggregator-pom.xml"
+	template="$(MAVEN_TEMPLATES_DIR)/aggregator-pom.xml"
 	if [[ ! -f "$$template" ]]; then
 	  echo "[ERROR] Template not found: $$template"
 	  exit 1
@@ -283,7 +421,7 @@ rewrite-scm:
 	  exit 1
 	fi
 
-	template="$(TEMPLATES_DIR)/scm.xml"
+	template="$(MAVEN_TEMPLATES_DIR)/scm.xml"
 	if [[ ! -f "$$template" ]]; then
 	  echo "[ERROR] Template not found: $$template"
 	  exit 1
@@ -331,7 +469,7 @@ add-lombok-processor:
 	  exit 1
 	fi
 
-	template="$(TEMPLATES_DIR)/lombok-annotation-processor.xml"
+	template="$(MAVEN_TEMPLATES_DIR)/lombok-annotation-processor.xml"
 	if [[ ! -f "$$template" ]]; then
 	  echo "[ERROR] Template not found: $$template"
 	  exit 1
@@ -454,127 +592,34 @@ add-lombok-processor:
 	@echo "[INFO] Lombok processor configuration completed"
 
 # =============================================================================
-# ADD-LICENCE: Copy license and community files to monorepo root, remove from modules
+# ADD-MAVEN-WORKFLOWS: Copy Maven workflows into monorepo .github directory
 # =============================================================================
 
-add-licence:
-	@echo "==> Copying license and community files to monorepo root"
+add-maven-workflows:
+	@echo "==> Copying Maven workflows to monorepo root"
 
 	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
 	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
 	  exit 1
 	fi
 
-	licence_dir="$(TEMPLATES_DIR)/licence"
-	if [[ ! -d "$$licence_dir" ]]; then
-	  echo "[ERROR] Licence templates directory not found: $$licence_dir"
-	  exit 1
-	fi
-
-	# Files to copy to root and remove from modules
-	doc_files=("CODE-OF-CONDUCT.md" "CONTRIBUTING.md" "LICENSE" "SECURITY.md")
-
-	# Copy files from templates/licence to monorepo root
-	for doc_file in "$${doc_files[@]}"; do
-	  src="$$licence_dir/$$doc_file"
-	  dst="$(MONOREPO_DIR)/$$doc_file"
-	  if [[ -f "$$src" ]]; then
-	    cp "$$src" "$$dst"
-	    echo "[INFO] Copied $$doc_file to monorepo root"
-	  else
-	    echo "[WARN] Template not found: $$src"
-	  fi
-	done
-
-	# Remove these files from first-level modules
-	@echo "==> Removing duplicate files from modules"
-
-	while IFS= read -r -d '' module_dir; do
-	  module_name="$$(basename "$$module_dir")"
-
-	  # Skip special directories
-	  [[ "$$module_name" == ".git" ]] && continue
-	  [[ "$$module_name" == "parent" ]] && continue
-	  [[ "$$module_name" == "bom-internal" ]] && continue
-
-	  for doc_file in "$${doc_files[@]}"; do
-	    file_path="$$module_dir/$$doc_file"
-	    if [[ -f "$$file_path" ]]; then
-	      (cd "$(MONOREPO_DIR)" && git rm -q "$$module_name/$$doc_file")
-	      echo "[INFO]   Removed $$doc_file from $$module_name"
-	    fi
-	  done
-	done < <(find "$(MONOREPO_DIR)" -mindepth 1 -maxdepth 1 -type d -print0)
-
-	# Stage new files in root
-	(cd "$(MONOREPO_DIR)" && git add CODE-OF-CONDUCT.md CONTRIBUTING.md LICENSE SECURITY.md)
-
-	@echo ""
-	@echo "[INFO] License and community files copied successfully"
-
-# =============================================================================
-# ADD-GITIGNORE: Create .gitignore in monorepo root from template
-# =============================================================================
-
-add-gitignore:
-	@echo "==> Creating .gitignore in monorepo root"
-
-	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
-	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
-	  exit 1
-	fi
-
-	template="$(TEMPLATES_DIR)/gitignore"
-	if [[ ! -f "$$template" ]]; then
-	  echo "[ERROR] Template not found: $$template"
-	  exit 1
-	fi
-
-	dst="$(MONOREPO_DIR)/.gitignore"
-	cp "$$template" "$$dst"
-	echo "[INFO] Created $$dst from template"
-
-	# Stage the new file
-	(cd "$(MONOREPO_DIR)" && git add .gitignore)
-
-	@echo ""
-	@echo "[INFO] .gitignore created successfully"
-
-# =============================================================================
-# ADD-WORKFLOWS: Copy .github directory to monorepo root
-# =============================================================================
-
-add-workflows:
-	@echo "==> Copying .github directory to monorepo root"
-
-	if [[ ! -d "$(MONOREPO_DIR)" ]]; then
-	  echo "[ERROR] Monorepo not found at $(MONOREPO_DIR)."
-	  exit 1
-	fi
-
-	github_template="$(TEMPLATES_DIR)/.github"
+	github_template="$(MAVEN_TEMPLATES_DIR)/.github"
 	if [[ ! -d "$$github_template" ]]; then
 	  echo "[ERROR] .github template directory not found: $$github_template"
 	  exit 1
 	fi
 
 	dst="$(MONOREPO_DIR)/.github"
+	mkdir -p "$$dst"
+	cp -r "$$github_template/." "$$dst/"
+	echo "[INFO] Copied Maven workflows to monorepo root"
 
-	# Remove existing .github if present
-	if [[ -d "$$dst" ]]; then
-	  echo "[INFO] Removing existing $$dst"
-	  rm -rf "$$dst"
-	fi
-
-	# Copy entire .github directory
-	cp -r "$$github_template" "$$dst"
-	echo "[INFO] Copied .github directory to monorepo root"
-
-	# Stage the new directory
 	(cd "$(MONOREPO_DIR)" && git add .github/)
 
 	@echo ""
-	@echo "[INFO] .github directory copied successfully"
+	@echo "[INFO] Maven workflows copied successfully"
+
+# ============================ FINALIZE =======================================
 
 # =============================================================================
 # COMMIT: Commit all staged changes
@@ -593,7 +638,7 @@ commit:
 	  if git diff --cached --quiet; then
 	    echo "[INFO] No staged changes to commit"
 	  else
-	    git commit -m "chore: monorepo initialization"
+	    git commit -m "$(INIT_COMMIT_MESSAGE)"
 	    echo "[INFO] Changes committed successfully"
 	  fi
 	)
@@ -625,8 +670,12 @@ cherry-pick-init:
 	(
 	  cd "$(MONOREPO_DIR)"
 
-	  # Get the commit hash of HEAD (the initialization commit on main)
-	  init_commit="$$(git rev-parse HEAD)"
+	  # The initialization commit is the tip of main only if the commit target created one
+	  init_commit="$$(git rev-parse "$(MAIN_BRANCH)")"
+	  if [[ "$$(git log -1 --format=%s "$$init_commit")" != "$(INIT_COMMIT_MESSAGE)" ]]; then
+	    echo "[INFO] No initialization commit on $(MAIN_BRANCH), skipping cherry-pick"
+	    exit 0
+	  fi
 
 	  echo "[INFO] Will cherry-pick commit $$init_commit from $(MAIN_BRANCH)"
 
@@ -635,13 +684,19 @@ cherry-pick-init:
 	    echo ""
 	    echo "==> Processing branch: $$branch"
 
+	    if git log --format=%s "$$branch" | grep -Fx "$(INIT_COMMIT_MESSAGE)" >/dev/null; then
+	      echo "[INFO] $$branch already has the initialization commit, skipping"
+	      continue
+	    fi
+
 	    git checkout "$$branch"
 
 	    if git cherry-pick "$$init_commit"; then
 	      echo "[INFO] Successfully cherry-picked to $$branch"
 	    else
-	      echo "[ERROR] Cherry-pick failed for $$branch. Resolve conflicts manually." >&2
+	      echo "[ERROR] Cherry-pick of $$init_commit to $$branch failed, see the git output above." >&2
 	      git cherry-pick --abort 2>/dev/null || true
+	      git checkout "$(MAIN_BRANCH)"
 	      exit 1
 	    fi
 	  done
@@ -651,9 +706,12 @@ cherry-pick-init:
 	)
 
 	@echo ""
-	@echo "[INFO] Cherry-pick completed for all branches"
+	@echo "[INFO] Cherry-pick step completed"
 
-# ============================ EXPERIMENTAL ===================================
+# ============================ MAVEN: EXPERIMENTAL ============================
+
+# BOM: Generate all BOMs (module-level and root)
+bom: module-bom root-bom
 
 # =============================================================================
 # PARENT: Create parent pom.xml
@@ -667,7 +725,7 @@ parent:
 	  exit 1
 	fi
 
-	template="$(TEMPLATES_DIR)/parent-pom.xml"
+	template="$(MAVEN_TEMPLATES_DIR)/parent-pom.xml"
 	if [[ ! -f "$$template" ]]; then
 	  echo "[ERROR] Template not found: $$template"
 	  exit 1
@@ -835,7 +893,7 @@ module-bom: check-bom
 	  xmlstarlet sel -N "$$NS" -t -v '/x:project/x:artifactId' "$$pom" 2>/dev/null || true
 	}
 
-	template="$(TEMPLATES_DIR)/module-bom-pom.xml"
+	template="$(MAVEN_TEMPLATES_DIR)/module-bom-pom.xml"
 	if [[ ! -f "$$template" ]]; then
 	  echo "[ERROR] Template not found: $$template"
 	  exit 1
@@ -1027,7 +1085,7 @@ root-bom: check-bom
 	  exit 1
 	fi
 
-	template="$(TEMPLATES_DIR)/root-bom-internal-pom.xml"
+	template="$(MAVEN_TEMPLATES_DIR)/root-bom-internal-pom.xml"
 	if [[ ! -f "$$template" ]]; then
 	  echo "[ERROR] Template not found: $$template"
 	  exit 1

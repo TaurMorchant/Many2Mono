@@ -1,8 +1,10 @@
-# Many2Mono - Maven Monorepo Migration Tool
+# Many2Mono - Monorepo Migration Tool
 
 ## Цель проекта
 
-Инструмент для объединения нескольких Maven репозиториев в одну монорепу с сохранением git-истории и автоматической генерацией BOM (Bill of Materials).
+Инструмент для объединения нескольких git-репозиториев в одну монорепу с сохранением git-истории. Перенос истории не
+зависит от языка репозиториев. Генерация Maven-файлов, в том числе BOM (Bill of Materials), вынесена в отдельную группу
+таргетов.
 
 ## Структура проекта
 
@@ -13,21 +15,26 @@ Many2Mono/
 ├── config.env            # (создаётся) Конфигурация пользователя
 ├── repos.txt             # Список репозиториев для миграции
 ├── templates/            # Шаблоны для генерации файлов
-│   ├── aggregator-pom.xml         # Шаблон корневого pom.xml
-│   ├── parent-pom.xml             # Шаблон parent pom.xml
-│   ├── module-bom-pom.xml         # Шаблон BOM модуля
-│   ├── root-bom-internal-pom.xml  # Шаблон корневого BOM
-│   ├── gitignore                  # Шаблон .gitignore
-│   ├── .github/                   # GitHub конфигурация
-│   │   ├── CODEOWNERS             # Владельцы кода
-│   │   ├── auto-labeler-config.yaml
-│   │   ├── release-drafter-config.yml
-│   │   └── workflows/             # GitHub Actions workflows
-│   └── licence/                   # Лицензионные файлы
-│       ├── CODE-OF-CONDUCT.md     # Код поведения для монорепы
-│       ├── CONTRIBUTING.md        # Руководство для контрибьюторов
-│       ├── LICENSE                # Лицензия проекта
-│       └── SECURITY.md            # Политика безопасности
+│   ├── common/                        # Шаблоны группы common, не зависят от языка
+│   │   ├── gitignore                  # Шаблон .gitignore
+│   │   ├── .github/                   # GitHub конфигурация
+│   │   │   ├── CODEOWNERS             # Владельцы кода
+│   │   │   ├── auto-labeler-config.yaml
+│   │   │   ├── release-drafter-config.yml
+│   │   │   └── workflows/             # Workflows для PR: labeler, CLA, conventional commits и др.
+│   │   └── licence/                   # Лицензионные файлы
+│   │       ├── CODE-OF-CONDUCT.md     # Код поведения для монорепы
+│   │       ├── CONTRIBUTING.md        # Руководство для контрибьюторов
+│   │       ├── LICENSE                # Лицензия проекта
+│   │       └── SECURITY.md            # Политика безопасности
+│   └── maven/                         # Шаблоны группы maven и экспериментальных Maven-таргетов
+│       ├── aggregator-pom.xml         # Шаблон корневого pom.xml
+│       ├── parent-pom.xml             # Шаблон parent pom.xml
+│       ├── module-bom-pom.xml         # Шаблон BOM модуля
+│       ├── root-bom-internal-pom.xml  # Шаблон корневого BOM
+│       ├── scm.xml                    # Секция <scm> для rewrite-scm
+│       ├── lombok-annotation-processor.xml  # Путь Lombok для add-lombok-processor
+│       └── .github/workflows/         # maven-verify, maven-deploy, cleanup-old-maven-pkgs
 ├── tmp/            # (создаётся) Временные bare-репозитории
 ├── monorepo/       # (создаётся) Готовая монорепа
 │   ├── pom.xml     # (генерируется) Корневой aggregator pom.xml
@@ -64,28 +71,38 @@ https://github.com/Netcracker/qubership-core-utils|core-utils
 
 ## Команды Make
 
-| Команда | Описание |
-|---------|----------|
-| `make all` | Полный цикл: check-config + clone + merge + aggregator + add-lombok-processor + add-licence + add-gitignore + add-workflows |
-| `make check-config` | Проверка обязательных параметров в config.env |
-| `make clone` | Клонирование репозиториев в tmp/ |
-| `make merge` | Создание монорепы из уже склонированных репозиториев |
-| `make add-gitignore` | Создание .gitignore в корне монорепы |
-| `make add-lombok-processor` | Добавление Lombok в maven-compiler-plugin |
-| `make rewrite-scm` | Замена SCM секций во всех pom.xml |
-| `make aggregator` | Генерация корневого aggregator pom.xml |
-| `make parent` | Генерация parent pom.xml и добавление ссылок в модули |
-| `make bom` | Генерация всех BOM (module-bom + root-bom) |
-| `make module-bom` | Генерация BOM в каждом модуле монорепы |
-| `make root-bom` | Генерация корневого bom-internal (импортирует все BOM-ы модулей) |
-| `make add-licence` | Копирование LICENSE, CONTRIBUTING.md и др. в корень, удаление из модулей |
-| `make add-workflows` | Копирование .github/ из templates в корень монорепы |
-| `make bom-clean` | Удаление сгенерированных BOM и их ссылок из pom.xml |
-| `make clean` | Удаление всех сгенерированных BOM (вызывает bom-clean) |
-| `make clean-aggregator` | Удаление корневого pom.xml |
-| `make clean-parent` | Удаление parent pom.xml |
-| `make clean-root-bom` | Удаление корневого bom-internal |
-| `make clean-all` | Удаление tmp/ и monorepo/ |
+Таргеты разбиты на группы. Группы запускаются в таком порядке, и каждую можно запустить отдельно:
+
+| Группа | Таргеты | Описание |
+|--------|---------|----------|
+| `make git` | `clone`, `merge`, `checkout-main` | Перенос истории каждого репозитория в его субдиректорию и объединение историй. Не зависит от языка и не требует обязательных параметров |
+| `make common` | `add-licence`, `add-gitignore`, `add-workflows` | Файлы, нужные монорепе на любом языке: лицензии, .gitignore, общая часть .github/ |
+| `make maven` | `check-config`, `aggregator`, `add-maven-workflows` | Корневой pom.xml и Maven-workflows |
+| `make finalize` | `commit`, `cherry-pick-init` | Коммит всего, что подготовили предыдущие группы, и cherry-pick этого коммита в `ADDITIONAL_BRANCHES` |
+| `make all` | `check-config` и все группы выше | Полный цикл. `check-config` идёт первым, чтобы ошибка конфигурации обнаружилась до клонирования |
+
+Отдельные таргеты:
+
+| Команда | Группа | Описание |
+|---------|--------|----------|
+| `make clone` | git | Клонирование репозиториев в tmp/ |
+| `make merge` | git | Создание монорепы из уже склонированных репозиториев |
+| `make checkout-main` | git | Переключение монорепы на `main` |
+| `make add-licence` | common | Копирование LICENSE, CONTRIBUTING.md и др. в корень, удаление из модулей |
+| `make add-gitignore` | common | Создание .gitignore в корне монорепы |
+| `make add-workflows` | common | Копирование `templates/common/.github/` в .github/ монорепы |
+| `make check-config` | maven | Проверка параметров, обязательных для группы maven |
+| `make aggregator` | maven | Генерация корневого aggregator pom.xml |
+| `make add-maven-workflows` | maven | Копирование `templates/maven/.github/` в .github/ монорепы |
+| `make rewrite-scm` | — | Замена SCM секций во всех pom.xml |
+| `make add-lombok-processor` | — | Добавление Lombok в maven-compiler-plugin |
+| `make parent` | — | Генерация parent pom.xml и добавление ссылок в модули (экспериментальный) |
+| `make bom` | — | Генерация всех BOM: module-bom и root-bom (экспериментальный) |
+| `make module-bom` | — | Генерация BOM в каждом модуле монорепы (экспериментальный) |
+| `make root-bom` | — | Генерация корневого bom-internal, который импортирует все BOM-ы модулей (экспериментальный) |
+| `make bom-clean` | — | Удаление сгенерированных BOM и их ссылок из pom.xml (экспериментальный) |
+| `make commit` | finalize | Коммит подготовленных изменений |
+| `make cherry-pick-init` | finalize | Cherry-pick коммита `chore: monorepo initialization` из `main` во все ветки из `ADDITIONAL_BRANCHES`. Если на вершине `main` другой коммит, ничего не делает. Ветку, где такой коммит уже есть, пропускает |
 
 ## Требования
 
@@ -112,6 +129,8 @@ cp config.env.template config.env
 
 ### Обязательные параметры
 
+Эти параметры нужны группе maven, их проверяет `check-config`. Группам git, common и finalize они не нужны.
+
 | Параметр | Описание | Пример |
 |----------|----------|--------|
 | `MONOREPO_GROUP_ID` | Maven groupId монорепы | `com.mycompany.platform` |
@@ -126,7 +145,7 @@ cp config.env.template config.env
 | `MONOREPO_VERSION` | Версия монорепы | `1.0.0-SNAPSHOT` |
 | `JAVA_VERSION` | Версия Java для компиляции | `17` |
 | `LOMBOK_VERSION` | Версия Lombok | `1.18.42` |
-| `BRANCHES` | Список веток для клонирования и объединения (через пробел) | `main` |
+| `ADDITIONAL_BRANCHES` | Ветки, которые переносятся вместе с `main`, через пробел. `main` переносится всегда | пусто |
 
 ### Вычисляемые параметры
 
@@ -138,20 +157,20 @@ cp config.env.template config.env
 ## Как работает
 
 ### Шаг 1: clone
-1. Для каждой ветки из `BRANCHES`:
+1. Для `main` и каждой ветки из `ADDITIONAL_BRANCHES`:
    - Проверяет существование ветки в удалённом репозитории
    - Если ветка отсутствует — **прерывает выполнение с ошибкой**
    - Клонирует репозиторий как bare в `tmp/<repo>-<branch>.git`
    - Применяет `git filter-repo --to-subdirectory-filter` для переноса файлов в субдиректорию
 
 ### Шаг 2: merge
-1. Для каждой ветки из `BRANCHES`:
-   - Первая ветка: создаёт пустую монорепу в `monorepo/`
+1. Для `main` и каждой ветки из `ADDITIONAL_BRANCHES`:
+   - `main`: создаёт пустую монорепу в `monorepo/`
    - Остальные ветки: создаются как orphan branches (независимые истории)
    - Мёржит все уже склонированные репозитории из `tmp/` с `--allow-unrelated-histories`
 
 ### Шаг 3: aggregator
-1. Читает шаблон из `templates/aggregator-pom.xml`
+1. Читает шаблон из `templates/maven/aggregator-pom.xml`
 2. Заменяет плейсхолдеры из `config.env`:
    - `@MONOREPO_GROUP_ID@`, `@MONOREPO_ARTIFACT_ID@`, `@MONOREPO_VERSION@`
    - `@GITHUB_URL@`, `@GITHUB_SCM_URL@`, `@GITHUB_PACKAGES_URL@`
@@ -159,7 +178,7 @@ cp config.env.template config.env
 4. Создаёт корневой `pom.xml` в `monorepo/`
 
 ### Шаг 4: parent
-1. Читает шаблон из `templates/parent-pom.xml`
+1. Читает шаблон из `templates/maven/parent-pom.xml`
 2. Создаёт `monorepo/parent/pom.xml` с:
    - `groupId`: `MONOREPO_GROUP_ID`
    - `artifactId`: `MONOREPO_ARTIFACT_ID-parent`
@@ -185,7 +204,7 @@ cp config.env.template config.env
    - Проверяет наличие BOM директории (если есть - пропускает)
    - Извлекает groupId и version из корневого pom.xml модуля
    - Сканирует все pom.xml внутри модуля и собирает координаты артефактов
-2. Создаёт `<module>-bom/pom.xml` используя шаблон `templates/module-bom-pom.xml`:
+2. Создаёт `<module>-bom/pom.xml` используя шаблон `templates/maven/module-bom-pom.xml`:
    - `<parent>` - ссылается на корневой pom.xml модуля
    - `<artifactId>` - `<module>-bom`
    - `<dependencyManagement>` - все артефакты модуля
@@ -193,7 +212,7 @@ cp config.env.template config.env
 3. Добавляет `<module>-bom` в секцию `<modules>` корневого pom.xml модуля
 
 #### 5.2: root-bom
-1. Читает шаблон из `templates/root-bom-internal-pom.xml`
+1. Читает шаблон из `templates/maven/root-bom-internal-pom.xml`
 2. Сканирует все модули первого уровня и для каждого:
    - Если модуль уже имел свой BOM - добавляет комментарий
    - Если BOM был сгенерирован - добавляет `<dependency>` с `scope=import`
@@ -201,17 +220,18 @@ cp config.env.template config.env
 4. Добавляет `bom-internal` в корневой aggregator pom.xml
 
 ### Шаг 6: add-licence
-1. Копирует файлы из `templates/licence/` в корень монорепы:
+1. Копирует файлы из `templates/common/licence/` в корень монорепы:
    - `CODE-OF-CONDUCT.md`
    - `CONTRIBUTING.md`
    - `LICENSE`
    - `SECURITY.md`
 2. Удаляет эти же файлы из всех модулей первого уровня (чтобы избежать дублирования)
 
-### Шаг 7: add-workflows
-1. Копирует директорию `templates/.github/` в корень монорепы
-2. Если `.github/` уже существует - удаляет и заменяет на шаблон
-3. Включает GitHub Actions workflows, CODEOWNERS и другие файлы конфигурации
+### Шаг 7: add-workflows и add-maven-workflows
+1. `add-workflows` копирует содержимое `templates/common/.github/` в `.github/` монорепы: workflows, CODEOWNERS и другие
+   файлы конфигурации
+2. `add-maven-workflows` копирует туда же `templates/maven/.github/`
+3. Оба таргета добавляют файлы поверх существующих и ничего не удаляют, поэтому порядок групп common и maven не важен
 
 ## Плейсхолдеры в шаблонах
 
@@ -234,14 +254,14 @@ cp config.env.template config.env
 
 ## Особенности генерации Aggregator
 
-- Использует шаблон из `templates/aggregator-pom.xml`
+- Использует шаблон из `templates/maven/aggregator-pom.xml`
 - Корневой `pom.xml` создается только если его еще нет
 - Модули добавляются в том же порядке, что и в `repos.txt`
 - XML экранируется автоматически через функцию `xml_escape`
 
 ## Особенности генерации Parent
 
-- Использует шаблон из `templates/parent-pom.xml`
+- Использует шаблон из `templates/maven/parent-pom.xml`
 - Создаётся в `monorepo/parent/pom.xml`
 - ArtifactId: `MONOREPO_ARTIFACT_ID-parent`
 - Импортирует корневой BOM для централизованного управления зависимостями
@@ -254,7 +274,7 @@ cp config.env.template config.env
 ## Особенности генерации BOM
 
 **BOM для модулей:**
-- Использует шаблон из `templates/module-bom-pom.xml`
+- Использует шаблон из `templates/maven/module-bom-pom.xml`
 - BOM генерируется отдельно для каждого модуля первого уровня
 - Упрощенная структура: `<module-name>/<module-name>-bom-all/pom.xml` (один файл)
 - ArtifactId: `<module-name>-bom-all`
@@ -265,7 +285,7 @@ cp config.env.template config.env
 - При редактировании существующих pom.xml сохраняется оригинальное форматирование и пустые строки
 
 **Корневой BOM:**
-- Использует шаблон из `templates/root-bom-internal-pom.xml`
+- Использует шаблон из `templates/maven/root-bom-internal-pom.xml`
 - Создаётся в `monorepo/bom-internal/pom.xml`
 - Версии ВСЕХ модулей выносятся в секцию `<properties>` с именами `<module-name.version>`
 - Импортирует BOM-ы через `<scope>import</scope>`, используя properties для версий:
@@ -288,7 +308,7 @@ cp config.env.template config.env
 
 1. **Настройка в config.env:**
    ```bash
-   BRANCHES=main lts/25.3 lts/25.4
+   ADDITIONAL_BRANCHES=lts/25.3 lts/25.4
    ```
 
 2. **Запуск:**
@@ -309,7 +329,7 @@ cp config.env.template config.env
    git checkout lts/25.3  # Переключение на LTS ветку
    ```
 
-**Важно:** Все репозитории должны иметь все указанные в `BRANCHES` ветки. Если хотя бы одна ветка отсутствует в каком-либо репозитории, процесс прервётся с ошибкой.
+**Важно:** Все репозитории должны иметь `main` и все ветки из `ADDITIONAL_BRANCHES`. Если хотя бы одна ветка отсутствует в каком-либо репозитории, процесс прервётся с ошибкой.
 
 ---
 

@@ -61,11 +61,11 @@
 
 ### Как работает Many2Mono сейчас
 
-- Клонирует **все ветки** из параметра `BRANCHES` (по умолчанию только `main`)
+- Клонирует `main` и все ветки из параметра `ADDITIONAL_BRANCHES` (по умолчанию он пуст, и переносится только `main`)
 - Применяет `git filter-repo` к каждой ветке отдельно
 - Мержит истории с `--allow-unrelated-histories`
-- **Поддержка LTS веток:** Реализована через параметр `BRANCHES` в `config.env`
-  - Пример: `BRANCHES=main lts/25.3 lts/25.4`
+- **Поддержка LTS веток:** Реализована через параметр `ADDITIONAL_BRANCHES` в `config.env`
+  - Пример: `ADDITIONAL_BRANCHES=lts/25.3 lts/25.4`
   - Все указанные ветки переносятся в монорепу
 
 ---
@@ -102,7 +102,7 @@ $ git log --graph --pretty=format:"%s%d" --all
 
 ### Текущее состояние: монорепа после Many2Mono (только main)
 
-Это то, что получается сейчас при запуске `make all` без указания BRANCHES:
+Это то, что получается сейчас при запуске `make all` без указания `ADDITIONAL_BRANCHES`:
 
 ```
 $ git log --graph --pretty=format:"%s%d" --all
@@ -130,7 +130,7 @@ $ git log --graph --pretty=format:"%s%d" --all
 
 ### Результат после реализации: монорепа с LTS поддержкой
 
-После реализации поддержки LTS веток, при запуске с `BRANCHES="main test/vlla"`:
+После реализации поддержки LTS веток, при запуске с `ADDITIONAL_BRANCHES=test/vlla`:
 
 ```
 $ git log --graph --pretty=format:"%s%d" --all
@@ -457,12 +457,14 @@ mvn deploy
 
 **Реализовано:**
 
-1. **Добавлен параметр `BRANCHES` в `config.env`** (по умолчанию `main`):
+1. **Добавлен параметр `ADDITIONAL_BRANCHES` в `config.env`** (по умолчанию пуст, `main` переносится всегда):
    ```bash
    # config.env.template
-   #BRANCHES=main
+   #ADDITIONAL_BRANCHES=
    ```
-   Следуя архитектуре проекта, параметр вынесен в конфигурацию, а не в Makefile.
+   Следуя архитектуре проекта, параметр вынесен в конфигурацию, а не в Makefile. Makefile добавляет к нему `main`
+   и получает внутреннюю переменную `BRANCHES`, по которой идут циклы ниже. Задавать `BRANCHES` в `config.env`
+   бесполезно: Makefile перезаписывает её.
 
 2. **Модифицирован `clone` target** с добавлением:
    - Проверки существования ветки в удалённом репозитории (если ветка отсутствует — **ошибка и прерывание**)
@@ -518,7 +520,7 @@ mvn deploy
 
 **Выполнено:**
 1. Созданы тестовые ветки `test/vlla` в репозиториях
-2. Запущен процесс с `BRANCHES="main test/vlla"` в `config.env`
+2. Запущен процесс с `ADDITIONAL_BRANCHES=test/vlla` в `config.env`
 3. Результат успешно проверен:
    - `git log --all --graph` показывает связанные ветки через общую историю
    - `git checkout main` — все модули в актуальном состоянии
@@ -536,7 +538,7 @@ mvn deploy
 3. Настроить `config.env`:
    ```bash
    # config.env
-   BRANCHES=main lts/25.3 lts/25.4
+   ADDITIONAL_BRANCHES=lts/25.3 lts/25.4
    ```
 
 **Запуск:**
