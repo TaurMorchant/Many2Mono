@@ -87,10 +87,16 @@ of the monorepo.
 - The base repository must have `main` and every branch in `ADDITIONAL_BRANCHES`. Otherwise `make clone` stops
   before cloning anything, with `[ERROR] Branch <branch> not found in base repository <url>`.
 - A subdirectory from `repos.txt` must not exist in the base repository. Otherwise `make merge` stops with
-  `[ERROR] /<subdir> already exists in <branch>, cannot merge <repo> into it`.
+  `[ERROR] /<subdir> already exists in <branch>, cannot merge <repo> into it`. The same check also stops two lines of
+  `repos.txt` that name one subdirectory, with or without `BASE_REPO_URL`.
 - The `common` group keeps the license files, `.gitignore`, and `.github/` files that the base repository already has,
   and adds only the missing ones. It removes duplicate license files only from the merged subdirectories, not from
   the directories the base repository already has.
+- The `common` group looks only at `main`, and `cherry-pick-init` copies its commit to the other branches. If a branch
+  in `ADDITIONAL_BRANCHES` has one of these files and `main` does not, the cherry-pick conflicts and `make finalize`
+  stops.
+- `cherry-pick-init` looks for an earlier `chore: monorepo initialization` commit only among the commits added on top
+  of the base branch, so one that the base repository already has does not stop the new one.
 - The `maven` group is written for a new monorepo. `aggregator` leaves an existing root `pom.xml` unchanged, so the
   merged modules are not added to it, and `add-maven-workflows` overwrites `.github/` files of the same name.
 
@@ -122,7 +128,7 @@ Each target in a group can also be run on its own:
 | `make aggregator` | Generate root `pom.xml` |
 | `make add-maven-workflows` | Copy `templates/maven/.github/` into the monorepo `.github/` |
 | `make commit` | Commit the staged changes |
-| `make cherry-pick-init` | Cherry-pick the `chore: monorepo initialization` commit from `main` to every branch in `ADDITIONAL_BRANCHES`. Does nothing if the tip of `main` is another commit, and skips a branch that already has it |
+| `make cherry-pick-init` | Cherry-pick the `chore: monorepo initialization` commit from `main` to every branch in `ADDITIONAL_BRANCHES`. Does nothing if the tip of `main` is another commit, and skips a branch that already has it (with `BASE_REPO_URL`, among the commits added on top of the base branch) |
 
 ## Output Structure
 
